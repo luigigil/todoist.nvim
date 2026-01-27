@@ -48,23 +48,17 @@ function M.list(filter, callback)
 end
 
 --- Add a task using quick add syntax
+--- Uses vim.fn.system() instead of plenary.job for correct natural language parsing
 ---@param task_string string Task string with natural language
 ---@param callback fun(success: boolean, error_msg: string|nil)
 function M.add(task_string, callback)
-  Job:new({
-    command = "todoist",
-    args = { "quick", task_string },
-    on_exit = function(j, return_val)
-      vim.schedule(function()
-        if return_val == 0 then
-          callback(true, nil)
-        else
-          local stderr = table.concat(j:stderr_result(), "\n")
-          callback(false, stderr ~= "" and stderr or "add failed")
-        end
-      end)
-    end,
-  }):start()
+  local result = vim.fn.system({ "todoist", "quick", task_string })
+  local success = vim.v.shell_error == 0
+  if success then
+    callback(true, nil)
+  else
+    callback(false, result ~= "" and vim.trim(result) or "add failed")
+  end
 end
 
 --- Complete a task by ID
@@ -108,11 +102,12 @@ function M.delete(id, callback)
 end
 
 --- Edit a task's content by deleting and recreating with quick add
+--- Uses vim.fn.system() for quick add to ensure correct natural language parsing
 ---@param id string Task ID
 ---@param new_content string New task content
 ---@param callback fun(success: boolean, error_msg: string|nil)
 function M.edit(id, new_content, callback)
-  -- First delete the task
+  -- First delete the task (async)
   Job:new({
     command = "todoist",
     args = { "delete", tostring(id) },
@@ -124,33 +119,20 @@ function M.edit(id, new_content, callback)
           return
         end
 
-        -- Delete succeeded, now create new task with quick add
+        -- Delete succeeded, now create new task with quick add (sync for proper NL parsing)
+        local result = vim.fn.system({ "todoist", "quick", new_content })
+        if vim.v.shell_error ~= 0 then
+          callback(false, result ~= "" and vim.trim(result) or "create failed (original task was deleted)")
+          return
+        end
+
+        -- Sync to ensure server has latest data
         Job:new({
           command = "todoist",
-          args = { "quick", new_content },
-          on_exit = function(j2, return_val2)
+          args = { "sync" },
+          on_exit = function(_, sync_return)
             vim.schedule(function()
-              if return_val2 ~= 0 then
-                local stderr2 = table.concat(j2:stderr_result(), "\n")
-                callback(false, stderr2 ~= "" and stderr2 or "create failed (original task was deleted)")
-                return
-              end
-
-              -- Sync to ensure server has latest data
-              Job:new({
-                command = "todoist",
-                args = { "sync" },
-                on_exit = function(_, sync_return)
-                  vim.schedule(function()
-                    if sync_return == 0 then
-                      callback(true, nil)
-                    else
-                      -- Task was created but sync failed, still report success
-                      callback(true, nil)
-                    end
-                  end)
-                end,
-              }):start()
+              callback(true, nil)
             end)
           end,
         }):start()
